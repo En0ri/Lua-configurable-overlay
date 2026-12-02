@@ -11,8 +11,8 @@
 #include "lua_helper.h"
 
 struct wl_buffer *create_buffer(struct wayland_state *state) {
-	int stride = state->width * 4;
-	int size = stride * state->height;
+	int stride = state->screen_width * 4;
+	int size = stride * state->screen_height;
 
 	int fd = memfd_create("buffer", 0);
 	ftruncate(fd, size);
@@ -20,64 +20,27 @@ struct wl_buffer *create_buffer(struct wayland_state *state) {
 	state->shm_data = (uint32_t*)mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 
 	struct wl_shm_pool *pool = wl_shm_create_pool(state->shm, fd, size);
-	struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, state->width, state->height, stride, WL_SHM_FORMAT_ARGB8888);
+	struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, state->screen_width, state->screen_height, stride, WL_SHM_FORMAT_ARGB8888);
 
 	wl_shm_pool_destroy(pool);
 	close(fd);
-
 	return buffer;
 }
 
 void update_window_margins(struct wayland_state *state) {
-	if (!state->layer_surface || !state->surface) return;
-	zwlr_layer_surface_v1_set_margin(state->layer_surface, state->offset_y, 0, 0, state->offset_x);
-	wl_surface_commit(state->surface);
-}
-
-void apply_surface_size(struct wayland_state *state, int new_width, int new_height) {
-	if (new_width <= 0 || new_height <= 0) return;
-	if (new_width == state->width && new_height == state->height && state->buffer) return;
-
-	int old_width = state->width;
-	int old_height = state->height;
-
-	state->width = new_width;
-	state->height = new_height;
-
-	if (!state->shm || !state->surface) {
-		if (state->offscreen_buffer) {
-			state->offscreen_buffer = realloc(state->offscreen_buffer, state->width * state->height * sizeof(uint32_t));
-		} else {
-			state->offscreen_buffer = malloc(state->width * state->height * sizeof(uint32_t));
-		}
-		return;
-	}
-
-	int old_size = old_width * old_height * 4;
-
-	if (state->buffer) {
-		wl_buffer_destroy(state->buffer);
-		state->buffer = NULL;
-	}
-	if (state->shm_data) {
-		munmap(state->shm_data, old_size);
-		state->shm_data = NULL;
-	}
-
-	state->buffer = create_buffer(state);
-	state->offscreen_buffer = realloc(state->offscreen_buffer, state->width * state->height * sizeof(uint32_t));
 	state->needs_redraw = true;
 }
 
-void request_surface_size(struct wayland_state *state, int new_width, int new_height) {
-	if (new_width <= 0 || new_height <= 0) return;
+void apply_surface_size(struct wayland_state *state, int w, int h) {
+	if (w <= 0 || h <= 0) return;
+	state->width = w;
+	state->height = h;
+	state->offscreen_buffer = realloc(state->offscreen_buffer, (size_t)w * h * sizeof(uint32_t));
+	state->needs_redraw = true;
+}
 
-	if (state->layer_surface) {
-		zwlr_layer_surface_v1_set_size(state->layer_surface, new_width, new_height);
-		wl_surface_commit(state->surface);
-	} else {
-		apply_surface_size(state, new_width, new_height);
-	}
+void request_surface_size(struct wayland_state *state, int w, int h) {
+	apply_surface_size(state, w, h);
 }
 
 static void output_handle_geometry(void *data, struct wl_output *wl_output,
@@ -103,13 +66,21 @@ const struct wl_output_listener output_listener = {
 	.scale = output_handle_scale,
 };
 
-static void layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *layer_surface,
-                                  uint32_t serial, uint32_t width, uint32_t height) {
-	struct wayland_state *state = (struct wayland_state*)data;
-	zwlr_layer_surface_v1_ack_configure(layer_surface, serial);
-  
-	if (width != 0 && height != 0) {
-		apply_surface_size(state, width, height);
+static void layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *ls,
+                                    uint32_t serial, uint32_t width, uint32_t height) {
+	struct wayland_state *state = data;
+	zwlr_layer_surface_v1_ack_configure(ls, serial);
+
+	if (!width || !height) return;
+
+	if (!state->buffer || (int)width != state->screen_width || (int)height != state->screen_height) {
+		if (state->buffer) wl_buffer_destroy(state->buffer);
+		if (state->shm_data) munmap(state->shm_data, (size_t)state->screen_width * state->screen_height * 4);
+
+		state->screen_width = width;
+		state->screen_height = height;
+		state->buffer = create_buffer(state);
+		state->needs_redraw = true;
 	}
 }
 

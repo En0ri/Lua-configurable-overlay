@@ -87,11 +87,27 @@ void draw_char_glyph(uint32_t *buffer, int buf_width, int buf_height, const char
 }
 
 void draw_frame(struct wayland_state *state) {
-	int pixel_count = state->width * state->height;
-	trigger_update_event(state->L);
-	memcpy(state->shm_data, state->offscreen_buffer, pixel_count * sizeof(uint32_t));
+	if (!state->buffer || !state->shm_data || !state->offscreen_buffer) return;
+
+	int sw = state->screen_width, sh = state->screen_height;
+	memset(state->shm_data, 0, (size_t)sw * sh * 4); // fully transparent
+
+	int sx0 = state->offset_x < 0 ? -state->offset_x : 0;
+	int dx0 = state->offset_x + sx0;
+	int n = state->width - sx0;
+	if (dx0 + n > sw) n = sw - dx0;
+
+	if (n > 0) {
+		for (int row = 0; row < state->height; row++) {
+			int dy = row + state->offset_y;
+			if (dy < 0 || dy >= sh) continue;
+			memcpy(&state->shm_data[(size_t)dy * sw + dx0],
+			       &state->offscreen_buffer[(size_t)row * state->width + sx0],
+			       n * sizeof(uint32_t));
+		}
+	}
 
 	wl_surface_attach(state->surface, state->buffer, 0, 0);
-	wl_surface_damage_buffer(state->surface, 0, 0, state->width, state->height);
+	wl_surface_damage_buffer(state->surface, 0, 0, sw, sh);
 	wl_surface_commit(state->surface);
 }
