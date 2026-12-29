@@ -13,16 +13,35 @@
 #include "wayland_helper.h"
 #include "lua_helper.h"
 
-int config_setup(struct wayland_state *state) {
-	//state->COLOR_BACKGROUND = 0xFF1E1E2E;
-	//state->COLOR_SHAPE = 0xFFCDD6F4;
-	//state->COLOR_SHADOW = 0xFF000000;
+int config_setup(struct wayland_state *state, int argc, char *argv[]) {
 	state->width = 300;
 	state->height = 200;
 	state->fps = 20; // Default FPS
 	state->config_file = "config.lua";
 
-	if (luaL_dofile(state->L, "config.lua") != LUA_OK) {
+	// get options
+	for (int i = 1; i < argc; i++) {
+		if (argv[i][0] != '-' || argv[i][1] == '\0') {
+			fprintf(stderr, "Unexpected argument: %s\n", argv[i]);
+			return 1;
+		}
+
+		switch (argv[i][1]) {
+			case 'f':
+				if (i + 1 >= argc) {
+					fprintf(stderr, "Option -f requires a file path\n");
+					return 1;
+				}
+				state->config_file = argv[++i];
+				break;
+			default:
+				fprintf(stderr, "Unrecognized option: %s\n", argv[i]);
+				fprintf(stderr, "Use '%s -h' for help\n", argv[0]);
+				return 1;
+		}
+	}
+
+	if (luaL_dofile(state->L, state->config_file) != LUA_OK) {
 		fprintf(stderr, "Failed to load script: %s\n", lua_tostring(state->L, -1));
 		lua_close(state->L);
 		return 1;
@@ -43,7 +62,7 @@ int main(int argc, char *argv[]) {
 
 	setup_config_table(&state);
 
-	if (config_setup(&state)) {
+	if (config_setup(&state, argc, argv)) {
 		return 1;
 	}
 
@@ -73,11 +92,9 @@ int main(int argc, char *argv[]) {
 		state.layer_shell, state.surface, NULL,
 		ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "app_launcher");
 
-	zwlr_layer_surface_v1_set_size(state.layer_surface, 0, 0);
-	zwlr_layer_surface_v1_set_anchor(state.layer_surface,
-		ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
-		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
-	zwlr_layer_surface_v1_set_exclusive_zone(state.layer_surface, -1);
+	zwlr_layer_surface_v1_set_size(state.layer_surface, state.width, state.height);
+	zwlr_layer_surface_v1_set_anchor(state.layer_surface, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+	zwlr_layer_surface_v1_set_margin(state.layer_surface, state.offset_y, 0, 0, state.offset_x);
 	zwlr_layer_surface_v1_set_keyboard_interactivity(
 		state.layer_surface,
 		ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE
@@ -92,7 +109,8 @@ int main(int argc, char *argv[]) {
 	wl_surface_commit(state.surface);
 	wl_display_roundtrip(state.display);
 
-	apply_surface_size(&state, state.width, state.height);
+	state.buffer = create_buffer(&state);
+	state.offscreen_buffer = malloc(state.width * state.height * sizeof(uint32_t));
 	wl_surface_attach(state.surface, state.buffer, 0, 0);
 
 	printf("Wayland launcher started!\n");
@@ -150,7 +168,7 @@ int main(int argc, char *argv[]) {
 
 	// Cleanup
 	if (state.buffer) wl_buffer_destroy(state.buffer);
-	if (state.shm_data) munmap(state.shm_data, state.screen_width * state.screen_height * 4);
+	if (state.shm_data) munmap(state.shm_data, state.width * state.height * 4);
 	if (state.layer_surface) zwlr_layer_surface_v1_destroy(state.layer_surface);
 	if (state.surface) wl_surface_destroy(state.surface);
 	if (state.layer_shell) zwlr_layer_shell_v1_destroy(state.layer_shell);
